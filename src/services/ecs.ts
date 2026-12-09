@@ -1,4 +1,5 @@
 import { AwsContext, EcsResource, PolicyStatement } from '../types';
+import { generateEcrStatements } from './ecr';
 
 function ecsArns(context: AwsContext, kind: string, names?: string[]): string[] {
   const base = `arn:aws:ecs:${context.region}:${context.accountId}:${kind}`;
@@ -27,12 +28,6 @@ function taskDefinitionArns(context: AwsContext, tasks?: string[]): string[] {
   const base = `arn:aws:ecs:${context.region}:${context.accountId}:task-definition`;
   if (!tasks || tasks.length === 0) return [`${base}/*`];
   return tasks.map((t) => `${base}/${t}:*`);
-}
-
-function ecrArns(context: AwsContext, registries?: string[]): string[] {
-  const base = `arn:aws:ecr:${context.region}:${context.accountId}:repository`;
-  if (!registries || registries.length === 0) return [`${base}/*`];
-  return registries.map((r) => `${base}/${r}`);
 }
 
 function loadBalancerArns(context: AwsContext, loadBalancers?: string[]): string[] {
@@ -68,20 +63,7 @@ export function generateEcsStatements(
     Resource: '*',
   });
 
-  statements.push({
-    Sid: 'EcrManage',
-    Effect: 'Allow',
-    Action: ['ecr:*'],
-    Resource: ecrArns(context, resource.registries),
-  });
-
-  // ECR auth + discovery require '*'.
-  statements.push({
-    Sid: 'EcrAccountLevel',
-    Effect: 'Allow',
-    Action: ['ecr:GetAuthorizationToken', 'ecr:DescribeRegistry'],
-    Resource: '*',
-  });
+  statements.push(...generateEcrStatements(resource.registries, context));
 
   statements.push({
     Sid: 'ElbManage',

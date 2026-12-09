@@ -44,6 +44,37 @@ describe('generatePolicy', () => {
     expect(lambda?.Resource).toEqual(['arn:aws:lambda:eu-west-1:111122223333:function:worker']);
   });
 
+  it('generates standalone ECR manage permissions scoped to repositories', () => {
+    const policy = generatePolicy(
+      [
+        {
+          service: 'ecr',
+          permissions: [],
+          resources: { repositories: ['orders', 'images'] },
+        },
+      ],
+      CONTEXT,
+    );
+
+    expect(policy.Statement).toEqual([
+      {
+        Sid: 'EcrManage',
+        Effect: 'Allow',
+        Action: ['ecr:*'],
+        Resource: [
+          'arn:aws:ecr:eu-west-1:111122223333:repository/orders',
+          'arn:aws:ecr:eu-west-1:111122223333:repository/images',
+        ],
+      },
+      {
+        Sid: 'EcrAccountLevel',
+        Effect: 'Allow',
+        Action: ['ecr:GetAuthorizationToken', 'ecr:DescribeRegistry'],
+        Resource: '*',
+      },
+    ]);
+  });
+
   it('S3 manage emits a compact s3:* statement plus ListAllMyBuckets', () => {
     const policy = generatePolicy(
       [{ service: 's3', permissions: ['manage'], resources: { buckets: ['my-bucket'], paths: ['data/*'] } }],
@@ -393,5 +424,211 @@ describe('generatePolicy', () => {
     expect(policy.Statement.find((s) => s.Sid === 'ElbManage')?.Resource).toEqual([
       'arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/*',
     ]);
+  });
+
+  it('ElastiCache read emits a single statement scoped to Resource: "*"', () => {
+    const policy = generatePolicy(
+      [{ service: 'elasticache', permissions: ['read'], resources: {} }],
+      CONTEXT,
+    );
+
+    const stmt = policy.Statement.find((s) => s.Sid === 'ElastiCacheRead');
+    expect(stmt?.Effect).toBe('Allow');
+    expect(stmt?.Resource).toBe('*');
+    expect(stmt?.Action).toContain('elasticache:DescribeReplicationGroups');
+    expect(stmt?.Action).toContain('elasticache:ListTagsForResource');
+  });
+
+  it('ElastiCache connect scopes to named replication groups and users', () => {
+    const policy = generatePolicy(
+      [
+        {
+          service: 'elasticache',
+          permissions: ['connect'],
+          resources: { replicationGroups: ['my-cluster'], users: ['app-user'] },
+        },
+      ],
+      CONTEXT,
+    );
+
+    const stmt = policy.Statement.find((s) => s.Sid === 'ElastiCacheConnect');
+    expect(stmt?.Action).toEqual(['elasticache:Connect']);
+    expect(stmt?.Resource).toEqual([
+      'arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:my-cluster',
+      'arn:aws:elasticache:eu-west-1:111122223333:user:app-user',
+    ]);
+  });
+
+  it('ElastiCache connect falls back to wildcard ARNs when no resources given', () => {
+    const policy = generatePolicy(
+      [{ service: 'elasticache', permissions: ['connect'], resources: {} }],
+      CONTEXT,
+    );
+
+    const stmt = policy.Statement.find((s) => s.Sid === 'ElastiCacheConnect');
+    expect(stmt?.Resource).toEqual([
+      'arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:*',
+      'arn:aws:elasticache:eu-west-1:111122223333:user:*',
+    ]);
+  });
+
+  it('ElastiCache manage emits elasticache:* on replication group ARNs plus account-level Describe*/List*', () => {
+    const policy = generatePolicy(
+      [
+        {
+          service: 'elasticache',
+          permissions: ['manage'],
+          resources: { replicationGroups: ['my-cluster'] },
+        },
+      ],
+      CONTEXT,
+    );
+
+    const manageStmt = policy.Statement.find((s) => s.Sid === 'ElastiCacheManage');
+    expect(manageStmt?.Action).toEqual(['elasticache:*']);
+    expect(manageStmt?.Resource).toEqual([
+      'arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:my-cluster',
+    ]);
+
+    const accountStmt = policy.Statement.find((s) => s.Sid === 'ElastiCacheAccountLevel');
+    expect(accountStmt?.Action).toEqual(['elasticache:Describe*', 'elasticache:List*']);
+    expect(accountStmt?.Resource).toBe('*');
+  });
+
+  it('ElastiCache manage with no resources falls back to wildcard replication group ARN', () => {
+    const policy = generatePolicy(
+      [{ service: 'elasticache', permissions: ['manage'], resources: {} }],
+      CONTEXT,
+    );
+
+    const manageStmt = policy.Statement.find((s) => s.Sid === 'ElastiCacheManage');
+    expect(manageStmt?.Resource).toEqual([
+      'arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:*',
+    ]);
+  });
+
+  it('ElastiCache read + connect emits both statements', () => {
+    const policy = generatePolicy(
+      [
+        {
+          service: 'elasticache',
+          permissions: ['read', 'connect'],
+          resources: { replicationGroups: ['my-cluster'], users: ['app-user'] },
+        },
+      ],
+      CONTEXT,
+    );
+
+    expect(policy.Statement.find((s) => s.Sid === 'ElastiCacheRead')).toBeDefined();
+    expect(policy.Statement.find((s) => s.Sid === 'ElastiCacheConnect')).toBeDefined();
+  });
+
+  it('KMS read grants metadata actions only, never Decrypt', () => {
+    const policy = generatePolicy(
+      [{ service: 'kms', permissions: ['read'], resources: { keys: ['abc-123'] } }],
+      CONTEXT,
+    );
+
+    const access = policy.Statement.find((s) => s.Sid === 'KmsAccess');
+    expect(access?.Resource).toEqual(['arn:aws:kms:eu-west-1:111122223333:key/abc-123']);
+    expect(access?.Action).toContain('kms:DescribeKey');
+    expect(access?.Action).not.toContain('kms:Decrypt');
+    expect(policy.Statement.find((s) => s.Sid === 'KmsAccountLevel')?.Resource).toBe('*');
+  });
+
+  it('KMS decrypt grants Decrypt on the named keys and falls back to key/*', () => {
+    const named = generatePolicy(
+      [{ service: 'kms', permissions: ['decrypt'], resources: { keys: ['abc-123'] } }],
+      CONTEXT,
+    );
+    expect(named.Statement).toHaveLength(1);
+    expect(named.Statement[0].Action).toEqual(['kms:DescribeKey', 'kms:Decrypt'].sort());
+
+    const all = generatePolicy(
+      [{ service: 'kms', permissions: ['decrypt'], resources: {} }],
+      CONTEXT,
+    );
+    expect(all.Statement[0].Resource).toEqual(['arn:aws:kms:eu-west-1:111122223333:key/*']);
+  });
+
+  it('KMS manage alone denies Decrypt/ReEncrypt* and scopes aliases', () => {
+    const policy = generatePolicy(
+      [
+        {
+          service: 'kms',
+          permissions: ['manage'],
+          resources: { keys: ['abc-123'], aliases: ['alias/my-key'] },
+        },
+      ],
+      CONTEXT,
+    );
+
+    expect(policy.Statement.find((s) => s.Sid === 'KmsManage')?.Resource).toEqual([
+      'arn:aws:kms:eu-west-1:111122223333:key/abc-123',
+      'arn:aws:kms:eu-west-1:111122223333:alias/my-key',
+    ]);
+    const deny = policy.Statement.find((s) => s.Sid === 'KmsDenyDecrypt');
+    expect(deny?.Effect).toBe('Deny');
+    expect(deny?.Action).toEqual(['kms:Decrypt', 'kms:ReEncrypt*']);
+  });
+
+  it('KMS manage + decrypt emits no Deny', () => {
+    const policy = generatePolicy(
+      [{ service: 'kms', permissions: ['manage', 'decrypt'], resources: {} }],
+      CONTEXT,
+    );
+    expect(policy.Statement.some((s) => s.Effect === 'Deny')).toBe(false);
+  });
+
+  it('Logs read scopes to group and stream ARNs and never grants PutLogEvents', () => {
+    const policy = generatePolicy(
+      [{ service: 'logs', permissions: ['read'], resources: { logGroups: ['/app/api'] } }],
+      CONTEXT,
+    );
+
+    const access = policy.Statement.find((s) => s.Sid === 'LogsAccess');
+    expect(access?.Resource).toEqual([
+      'arn:aws:logs:eu-west-1:111122223333:log-group:/app/api',
+      'arn:aws:logs:eu-west-1:111122223333:log-group:/app/api:*',
+    ]);
+    expect(access?.Action).not.toContain('logs:PutLogEvents');
+    expect(policy.Statement.find((s) => s.Sid === 'LogsAccountLevel')?.Resource).toBe('*');
+  });
+
+  it('Logs write grants PutLogEvents but no read actions, falling back to all log groups', () => {
+    const policy = generatePolicy(
+      [{ service: 'logs', permissions: ['write'], resources: {} }],
+      CONTEXT,
+    );
+
+    expect(policy.Statement).toHaveLength(1);
+    expect(policy.Statement[0].Action).toContain('logs:PutLogEvents');
+    expect(policy.Statement[0].Action).not.toContain('logs:GetLogEvents');
+    expect(policy.Statement[0].Resource).toEqual([
+      'arn:aws:logs:eu-west-1:111122223333:log-group:*',
+    ]);
+  });
+
+  it('Logs manage alone denies reading and writing log data', () => {
+    const policy = generatePolicy(
+      [{ service: 'logs', permissions: ['manage'], resources: { logGroups: ['/app/api'] } }],
+      CONTEXT,
+    );
+
+    expect(policy.Statement.find((s) => s.Sid === 'LogsManage')?.Action).toEqual(['logs:*']);
+    expect(policy.Statement.find((s) => s.Sid === 'LogsDenyRead')?.Action).toContain(
+      'logs:GetLogEvents',
+    );
+    expect(policy.Statement.find((s) => s.Sid === 'LogsDenyWrite')?.Action).toEqual([
+      'logs:PutLogEvents',
+    ]);
+  });
+
+  it('Logs manage + read + write emits no Deny', () => {
+    const policy = generatePolicy(
+      [{ service: 'logs', permissions: ['manage', 'read', 'write'], resources: {} }],
+      CONTEXT,
+    );
+    expect(policy.Statement.some((s) => s.Effect === 'Deny')).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
 
 Interactive CLI utility that generates an AWS IAM policy document from a few high-level questions about the services, permissions, and resources you need access to.
 
-Supported services: **S3**, **SNS**, **Lambda**, **ECS**, **EventBridge**.
+Supported services: **S3**, **SNS**, **Lambda**, **ECS**, **ECR**, **EventBridge**, **ElastiCache**, **KMS**, **CloudWatch Logs**.
 
 ## Design philosophy
 
@@ -66,28 +66,37 @@ node dist/cli.js
 You will be prompted for:
 
 1. **AWS region** and **account ID** — skipped if `AWS_REGION` / `AWS_ACCOUNT_ID` are set in `.env` or the environment.
-2. **Services** — pick any combination of S3, SNS, Lambda, ECS, EventBridge.
+2. **Services** — pick any combination of S3, SNS, Lambda, ECS, ECR, EventBridge, ElastiCache, KMS, and CloudWatch Logs.
 3. **Permissions** — for each chosen service:
    - S3: `read`, `write`, `manage`
    - SNS: `publish`, `subscribe`, `manage`
    - Lambda: `read`, `invoke`, `manage`
    - ECS: _none_ — ECS is **manage-only** (no permission prompt is shown)
-  - EventBridge: `read`, `trigger`, `manage`
+   - ECR: _none_ — grants `ecr:*` on selected repositories (including image push/pull actions)
+   - EventBridge: `read`, `trigger`, `manage`
+   - CloudWatch Logs: `read` (query/read log events), `write` (create streams, put log events), `manage`
+   - KMS: `read` (key metadata only, no decrypt), `decrypt`, `manage`
 4. **Resources** — scope the policy to specific resources (leave blank for `*`). All resource inputs accept a **comma-separated list** so a single run can cover multiple buckets / topics / functions:
    - S3: bucket name(s) and object key(s)/prefix(es). Keys are used **as-is** — include your own wildcard, e.g. `logs/*`. When both lists are given the cross-product is used (every path is applied to every bucket).
    - SNS: topic name(s)
    - Lambda: function name(s)
    - ECS: cluster name(s), ECR registry/repository name(s), load balancer name(s), task (task-definition family) name(s), service name(s). Cluster × service uses the cross-product.
-  - EventBridge: event bus name(s), plus rule name(s) or bus-qualified rule path(s)
+   - ECR: repository name(s)
+   - EventBridge: event bus name(s), plus rule name(s) or bus-qualified rule path(s)
+   - CloudWatch Logs: log group name(s) (or full ARNs); blank = all log groups
+   - KMS: key ID(s) or full key ARN(s), plus alias name(s) (only used by `manage`)
 
-The generated IAM policy JSON is printed to the terminal. The `manage` permission for each service is intended for Terraform-style provisioning — **control-plane only**. To avoid accidentally granting data-plane access alongside provisioning rights, an explicit `Deny` is appended unless the matching data permission was also selected:
+The generated IAM policy JSON is printed to the terminal. The `manage` permission for S3, SNS, Lambda, EventBridge, ElastiCache, KMS, and CloudWatch Logs is intended for Terraform-style provisioning — **control-plane only**. To avoid accidentally granting data-plane access alongside provisioning rights, an explicit `Deny` is appended unless the matching data permission was also selected. ECS and ECR have no permission levels; ECR's `ecr:*` grants image data-plane actions as well as repository management:
 
 | Service | Manage allows | Data-plane action denied unless... |
 |---|---|---|
 | S3 | `s3:*` on the bucket + its objects, plus `s3:ListAllMyBuckets` on `*` | `s3:GetObject*` denied unless `read` is also selected; `s3:PutObject*` and `s3:DeleteObject*` denied unless `write` is also selected |
 | SNS | `sns:*` on the topic | `sns:Publish` denied unless `publish` is also selected |
 | Lambda | `lambda:*` on the function | `lambda:Invoke*` denied unless `invoke` is also selected |
+| KMS | `kms:*` on the key + alias ARNs, plus account-level `kms:CreateKey`, `kms:ListKeys` and `kms:ListAliases` on `*` | `kms:Decrypt` and `kms:ReEncrypt*` denied on the keys unless `decrypt` is also selected |
+| CloudWatch Logs | `logs:*` on the log group(s) and their streams, plus account-level `logs:DescribeLogGroups` on `*` | Reading log data (`logs:GetLogEvents`, `FilterLogEvents`, `GetLogRecord`, `StartQuery`, `StartLiveTail`) denied unless `read` is also selected; `logs:PutLogEvents` denied unless `write` is also selected |
 | ECS | `ecs:*` on cluster/service/task-definition, `ecr:*` on repository, `elasticloadbalancing:*` on load balancer, plus account-level `ecs:List*`/`ecs:Describe*` and `ecr:GetAuthorizationToken` on `*` | _n/a — ECS is manage-only, no data-plane denies_ |
+| ECR | `ecr:*` on the repository (including image push/pull actions), plus account-level `ecr:GetAuthorizationToken` and `ecr:DescribeRegistry` on `*` | _n/a — ECR has no separate data permission levels_ |
 
 Because IAM evaluates an explicit `Deny` ahead of any `Allow`, this guarantees a `manage`-only role can create, update, tag and delete resources but cannot read or write the data flowing through them. Combine `manage` with the relevant data permission(s) to lift the deny.
 

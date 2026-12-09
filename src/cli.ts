@@ -4,7 +4,11 @@ import inquirer from 'inquirer';
 import { generatePolicy } from './generator';
 import {
   AwsContext,
+  ElastiCachePermission,
+  EcrPermission,
   EventBridgePermission,
+  KmsPermission,
+  LogsPermission,
   LambdaPermission,
   Permission,
   S3Permission,
@@ -20,7 +24,24 @@ const PERMISSION_CHOICES: Record<ServiceName, readonly Permission[]> = {
   sns: ['publish', 'subscribe', 'manage'] as SnsPermission[],
   lambda: ['read', 'invoke', 'manage'] as LambdaPermission[],
   ecs: [] as Permission[],
+  ecr: [] as EcrPermission[],
   eventbridge: ['read', 'trigger', 'manage'] as EventBridgePermission[],
+  elasticache: ['read', 'connect', 'manage'] as ElastiCachePermission[],
+  kms: ['read', 'decrypt', 'manage'] as KmsPermission[],
+  logs: ['read', 'write', 'manage'] as LogsPermission[],
+};
+
+const PERMISSION_LABELS: Partial<Record<ServiceName, Partial<Record<Permission, string>>>> = {
+  kms: {
+    read: 'read (key metadata only, no decrypt)',
+    decrypt: 'decrypt (decrypt data using the key)',
+    manage: 'manage (create/update/delete keys & aliases, tags, key policies)',
+  },
+  logs: {
+    read: 'read (query and read log events)',
+    write: 'write (create streams and put log events)',
+    manage: 'manage (create/update/delete log groups, retention, tags, filters)',
+  },
 };
 
 async function promptServices(): Promise<ServiceName[]> {
@@ -34,7 +55,11 @@ async function promptServices(): Promise<ServiceName[]> {
         { name: 'SNS', value: 'sns' },
         { name: 'Lambda', value: 'lambda' },
         { name: 'ECS (manage-only: ECS + ECR + ELB)', value: 'ecs' },
+        { name: 'ECR (repository management + image access)', value: 'ecr' },
         { name: 'EventBridge', value: 'eventbridge' },
+        { name: 'ElastiCache (Redis OSS)', value: 'elasticache' },
+        { name: 'KMS (read / decrypt / manage)', value: 'kms' },
+        { name: 'CloudWatch Logs', value: 'logs' },
       ],
       validate: (answer) => (answer.length > 0 ? true : 'Pick at least one service.'),
     },
@@ -48,7 +73,10 @@ async function promptPermissions(service: ServiceName): Promise<Permission[]> {
       type: 'checkbox',
       name: 'permissions',
       message: `Select permissions for ${service.toUpperCase()}:`,
-      choices: PERMISSION_CHOICES[service].map((p) => ({ name: p, value: p })),
+      choices: PERMISSION_CHOICES[service].map((p) => ({
+        name: PERMISSION_LABELS[service]?.[p] ?? p,
+        value: p,
+      })),
       validate: (answer) => (answer.length > 0 ? true : 'Pick at least one permission.'),
     },
   ]);
@@ -146,6 +174,16 @@ async function promptResources(service: ServiceName): Promise<ServiceSelection['
         services: splitCsv(answers.services),
       };
     }
+    case 'ecr': {
+      const answers = await inquirer.prompt<{ repositories: string }>([
+        {
+          type: 'input',
+          name: 'repositories',
+          message: 'ECR repository name(s), comma-separated (blank = all):',
+        },
+      ]);
+      return { repositories: splitCsv(answers.repositories) };
+    }
     case 'eventbridge': {
       const answers = await inquirer.prompt<{
         eventBuses: string;
@@ -166,6 +204,56 @@ async function promptResources(service: ServiceName): Promise<ServiceSelection['
       return {
         eventBuses: splitCsv(answers.eventBuses),
         rules: splitCsv(answers.rules),
+      };
+    }
+    case 'kms': {
+      const answers = await inquirer.prompt<{ keys: string; aliases: string }>([
+        {
+          type: 'input',
+          name: 'keys',
+          message: 'KMS key ID(s) or key ARN(s), comma-separated (blank = all keys):',
+        },
+        {
+          type: 'input',
+          name: 'aliases',
+          message:
+            'KMS alias name(s), comma-separated, only used for manage (blank = all aliases):',
+        },
+      ]);
+      return { keys: splitCsv(answers.keys), aliases: splitCsv(answers.aliases) };
+    }
+    case 'logs': {
+      const answers = await inquirer.prompt<{ logGroups: string }>([
+        {
+          type: 'input',
+          name: 'logGroups',
+          message:
+            'CloudWatch log group name(s), comma-separated (e.g. "/aws/lambda/my-fn"; blank = all log groups):',
+        },
+      ]);
+      return { logGroups: splitCsv(answers.logGroups) };
+    }
+    case 'elasticache': {
+      const answers = await inquirer.prompt<{
+        replicationGroups: string;
+        users: string;
+      }>([
+        {
+          type: 'input',
+          name: 'replicationGroups',
+          message:
+            'ElastiCache replication group ID(s), comma-separated (blank = all):',
+        },
+        {
+          type: 'input',
+          name: 'users',
+          message:
+            'ElastiCache IAM user ID(s) for Connect auth, comma-separated (blank = all):',
+        },
+      ]);
+      return {
+        replicationGroups: splitCsv(answers.replicationGroups),
+        users: splitCsv(answers.users),
       };
     }
   }
